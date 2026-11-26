@@ -45,7 +45,7 @@ export const writeDefinitions = {
       changes: changes.optional() }).strict().refine(a => a.comment !== undefined || (a.changes && Object.keys(a.changes).length > 0), 'No changes requested')
   },
   redmine_apply_change: {
-    description: 'Apply an exact prepared operation (field change/comment, rename, file attach or attachment deletion) ONLY when the user authorized its changes. For business questions, require separate developer confirmation AFTER showing the full plain-language message and verified addressee; an earlier request to ask/send a question is not this confirmation. May send normal Redmine notifications. At most one PUT per operation ID; never use a new ID to retry uncertain writes. Inspect redmine_get_operation and the issue instead.\n' + businessQuestionPolicy,
+    description: 'Apply an exact prepared operation (field change/comment, rename, file attach, attachment deletion, wiki page, news item) ONLY when the user authorized its changes. For business questions, require separate developer confirmation AFTER showing the full plain-language message and verified addressee; an earlier request to ask/send a question is not this confirmation. May send normal Redmine notifications. At most one PUT per operation ID; never use a new ID to retry uncertain writes. Inspect redmine_get_operation and the issue instead.\n' + businessQuestionPolicy,
     readOnly: false, destructive: true, idempotent: true, schema: operation
   },
   redmine_get_operation: {
@@ -189,6 +189,12 @@ export class WriteService {
     if (previous) return { operation_id: operationId, ...previous, replayed: true };
     if (!await this.store.claim(operationId)) return { operation_id: operationId, state: 'in_progress_or_uncertain',
       message: 'This operation already started. No second write sent. Inspect the issue and operation.' };
+    if (record.kind === 'wiki_page' || record.kind === 'news') {
+      const content = await this.service.content.apply(record, actor);
+      try { await this.store.finish(operationId, content); }
+      catch { throw new AccessError('WRITE_UNCERTAIN', 'Could not persist the operation result. The write may have happened; use this operation ID to inspect and never resend automatically.'); }
+      return { operation_id: operationId, ...content };
+    }
     let writeStarted = false; let result;
     try {
       if (Date.now() > Date.parse(record.expires_at)) throw new AccessError('EXPIRED', 'Draft expired. Re-read the issue and prepare a new change.');

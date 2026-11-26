@@ -147,6 +147,29 @@ export class RedmineClient {
     throw new AccessError('WRITE_UNCERTAIN', 'Unexpected response to delete. Inspect the issue before creating another operation.');
   }
 
+  // Generic JSON write for wiki/news. No retries: a timeout or 5xx may happen after the server committed.
+  // Returns { status, data } for accepted statuses; known rejections throw HTTP_<code>, anything else WRITE_UNCERTAIN.
+  async writeJson(method, path, payload, accepted, rejected = {}) {
+    let response;
+    try {
+      response = await this.fetch(new URL(path, this.config.baseUrl), {
+        method, redirect: 'manual', signal: AbortSignal.timeout(this.config.timeoutMs),
+        headers: { 'X-Redmine-API-Key': this.config.apiKey, Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch { throw new AccessError('WRITE_UNCERTAIN', 'Write outcome unknown. Inspect Redmine and the operation; do not resend.'); }
+    if (!accepted.includes(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      const messages = { 401: 'Authentication failed.', 403: 'Redmine denied this change. Check the role permissions in this project.',
+        404: 'Project or page is missing, the module is disabled, or it is not visible to this user.',
+        409: 'Redmine detected a concurrent edit.', 422: 'Redmine rejected the data (validation failed).', 429: 'Redmine rate limit reached.', ...rejected };
+      if (messages[response.status]) throw new AccessError(`HTTP_${response.status}`, messages[response.status]);
+      throw new AccessError('WRITE_UNCERTAIN', 'Unexpected response to write. Inspect Redmine before creating another operation.');
+    }
+    await response.body?.cancel().catch(() => {});
+    return { status: response.status };
+  }
+
   async all(path, key, params = {}) {
     const items = []; const seen = new Set(); let offset = 0; let initialTotal;
     for (let page = 0; page < this.config.maxPages; page++) {
